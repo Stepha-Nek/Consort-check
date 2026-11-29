@@ -30,6 +30,6 @@ use the editor.
 <!-- LOVABLE:END -->
 
 ## Project rules
-- All data access goes through `src/lib/api` (types/mock/http, switched by VITE_USE_MOCK); components use TanStack Query and never call fetch — so the FastAPI backend can replace the mock without UI changes.
+- All data access goes through `src/lib/api` (types/mock/http, switched by VITE_USE_MOCK: the real backend by default, the mock when `true`); components use TanStack Query and never call fetch — so the FastAPI backend can replace the mock without UI changes.
 - Checklist items are rendered only from API responses, never hardcoded in components — checklists change between CONSORT versions.
 - Item status is always shown as icon + colour + label via `src/lib/status.ts` — accessibility.

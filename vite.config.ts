@@ -15,4 +15,13 @@ export default defineConfig({
     // nitro/vite builds from this
     server: { entry: "server" },
   },
+  vite: {
+    server: {
+      // In dev, the HTTP client calls same-origin /api (VITE_API_URL unset), and this
+      // forwards it to the FastAPI backend (`make run` in ../../backend). No CORS needed.
+      proxy: {
+        "/api": process.env["BACKEND_URL"] ?? "http://127.0.0.1:8091",
+      },
+    },
+  },
 });

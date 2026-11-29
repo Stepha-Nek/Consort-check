@@ -13,7 +13,7 @@ FRONTEND ONLY, WITH A MOCK API. A real FastAPI backend will be built later, so k
 
 - src/lib/api/http.ts: real implementation using fetch against import.meta.env.VITE_API_URL
 
-- src/lib/api/index.ts: export mock or http depending on import.meta.env.VITE_USE_MOCK (default true)
+- src/lib/api/index.ts: export mock or http depending on import.meta.env.VITE_USE_MOCK (now defaults to the real backend; set VITE_USE_MOCK=true for the mock)
 
 Components must never call fetch directly. Use TanStack Query for all data fetching and polling.
 
