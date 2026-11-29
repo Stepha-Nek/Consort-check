@@ -1,0 +1,35 @@
+[project]
+name = "consort-check-backend"
+version = "0.1.0"
+description = "FastAPI backend for CONSORT Check"
+authors = [
+    { name = "Nneka", email = "122822433+Stepha-Nek@users.noreply.github.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.165.0",
+    "fpdf2>=2.9.0",
+    "pypdf>=7.2.0",
+    "python-docx>=1.2.0",
+    "python-multipart>=0.0.34",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[project.scripts]
+serve = "consort_check_backend:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.16.2",
+    "pytest>=9.2.0",
+]
+
+[tool.ruff]
+line-length = 130
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

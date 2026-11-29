@@ -6,10 +6,16 @@ info:
     The backend contract expected by the frontend at
     `frontend/consort-trial-clarity-check/src/lib/api/` (derived from `http.ts` and `types.ts`).
 
-    **Authentication:** none. There are no user accounts, and the frontend sends no
-    Authorization header, cookie or API key. The random `check_id` acts as the only
-    access token (capability URL): whoever holds it can read, edit, export and delete that check.
-    Every endpoint below therefore has `security: []`.
+    **Authentication:** optional. Accounts are not required: a check created without a
+    token is anonymous, and its random `check_id` acts as the only access token
+    (capability URL): whoever holds it can read, edit, export and delete that check.
+
+    Users can register or log in (`/api/auth/*`) to get a bearer token
+    (`Authorization: Bearer <token>`, valid 24 h). A check created with a token is owned
+    by that user: every `/api/checks/{check_id}*` call for it then needs the owner's
+    token (401 without one, 404 for any other user). Sending an invalid or expired token
+    is always a 401, even on endpoints where auth is optional.
+    `GET /api/checks`, `GET /api/auth/me` and `POST /api/auth/logout` require a token.
 
     **Errors:** on any non-2xx response the frontend reads `detail` from a JSON body
     (FastAPI's default `{"detail": "..."}`) and shows it to the user, so `detail`
@@ -27,10 +33,74 @@ servers:
 security: []
 
 tags:
+  - name: auth
   - name: checklists
   - name: checks
 
 paths:
+  /api/auth/register:
+    post:
+      tags: [auth]
+      operationId: register
+      summary: Create an account and sign in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterRequest" }
+      responses:
+        "201":
+          description: Account created; a token is issued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /api/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Exchange email and password for a bearer token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Revoke the current token
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Signed out }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/auth/me:
+    get:
+      tags: [auth]
+      operationId: me
+      summary: The signed-in user
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
   /api/checklists:
     get:
       tags: [checklists]
@@ -68,6 +138,20 @@ paths:
         default: { $ref: "#/components/responses/Error" }
 
   /api/checks:
+    get:
+      tags: [checks]
+      operationId: listMyChecks
+      summary: List the signed-in user's checks, newest first
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The user's checks
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/CheckListEntry" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
     post:
       tags: [checks]
       operationId: createCheck
@@ -76,7 +160,7 @@ paths:
         Processing is asynchronous. The response returns at once with a `check_id`;
         the client then polls `GET /api/checks/{check_id}`.
         Exactly one of `file` or `text` is sent.
-      security: []
+      security: [{}, { bearerAuth: [] }]
       requestBody:
         required: true
         content:
@@ -127,22 +211,24 @@ paths:
       description: |
         `summary` is null until `status` is `done`. When processing fails, `status` is
         `error` and `error` holds a user-facing message (this is still a 200 response).
-      security: []
+      security: [{}, { bearerAuth: [] }]
       responses:
         "200":
           description: The check
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Check" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
     delete:
       tags: [checks]
       operationId: deleteCheck
       summary: Delete the check, its file and parsed text immediately
-      security: []
+      security: [{}, { bearerAuth: [] }]
       responses:
         "204":
           description: Deleted (no body)
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/checks/{check_id}/document:
@@ -152,13 +238,14 @@ paths:
       tags: [checks]
       operationId: getDocument
       summary: Get the parsed manuscript used for the text view
-      security: []
+      security: [{}, { bearerAuth: [] }]
       responses:
         "200":
           description: The parsed document
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CheckDocument" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/checks/{check_id}/items/{item_id}:
@@ -176,7 +263,7 @@ paths:
       description: |
         Both fields are always sent; `null` clears them. The server should recompute
         the check's `summary`, which counts `user_override ?? status`.
-      security: []
+      security: [{}, { bearerAuth: [] }]
       requestBody:
         required: true
         content:
@@ -188,6 +275,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ItemResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/Error" }
 
@@ -198,7 +286,7 @@ paths:
       tags: [checks]
       operationId: exportCheck
       summary: Download the pre-filled checklist as DOCX or PDF
-      security: []
+      security: [{}, { bearerAuth: [] }]
       parameters:
         - name: format
           in: query
@@ -219,11 +307,18 @@ paths:
               schema: { type: string, format: binary }
             application/pdf:
               schema: { type: string, format: binary }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           description: Check not finished yet. The frontend shows a generic "Export failed (status)" message; the body is not read.
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Opaque token from `POST /api/auth/login` or `/api/auth/register`.
+
   parameters:
     CheckId:
       name: check_id
@@ -233,6 +328,16 @@ components:
       schema: { type: string }
 
   responses:
+    Unauthorized:
+      description: Missing, invalid or expired bearer token
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, example: Bearer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            detail: Please sign in to continue.
     Error:
       description: Error with a user-facing message
       content:
@@ -428,3 +533,47 @@ components:
     ExportFormat:
       type: string
       enum: [docx, pdf]
+
+    RegisterRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 128 }
+        name: { type: [string, "null"], maxLength: 100 }
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string }
+        password: { type: string }
+
+    User:
+      type: object
+      required: [id, email, name, created_at]
+      properties:
+        id: { type: string }
+        email: { type: string }
+        name: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_at, user]
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, enum: [bearer] }
+        expires_at: { type: string, format: date-time }
+        user: { $ref: "#/components/schemas/User" }
+
+    CheckListEntry:
+      type: object
+      required: [check_id, checklist_code, filename, status, created_at, delete_after]
+      properties:
+        check_id: { type: string }
+        checklist_code: { $ref: "#/components/schemas/ChecklistCode" }
+        filename: { type: string }
+        status: { $ref: "#/components/schemas/CheckStatus" }
+        created_at: { type: string, format: date-time }
+        delete_after: { type: string, format: date-time }
