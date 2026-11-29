@@ -4,11 +4,11 @@ A FastAPI implementation of [`../openapi.yaml`](../openapi.yaml). All data is ke
 
 ```bash
 uv sync
-uv run serve                     # http://localhost:8000, docs at /docs
-uv run pytest                    # tests
+make run                         # http://localhost:8091, docs at /docs
+make test                        # tests
 ```
 
-Point the frontend at it with `VITE_API_URL=http://localhost:8000`.
+Point the frontend at it with `VITE_API_URL=http://localhost:8091`.
 
 ## Layout
 
