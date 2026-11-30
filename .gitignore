@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Frontend lives in its own repo (github.com/Stepha-Nek/consort-trial-clarity-check)
+frontend/
