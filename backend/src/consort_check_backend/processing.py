@@ -321,8 +321,6 @@ def run_check(
     """
     import time
 
-    from .store import summarise
-
     def pause() -> None:
         if stage_delay:
             time.sleep(stage_delay)
@@ -345,4 +343,4 @@ def run_check(
         return
     results = check_document(sc.check.checklist_code, doc)
     pause()
-    store.update_check(check_id, results=results, summary=summarise(results), status="done")
+    store.update_check(check_id, results=results, status="done")

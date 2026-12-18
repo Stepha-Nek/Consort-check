@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from consort_check_backend.auth import hash_password, hash_token, verify_password
+from consort_check_backend.db import TokenRow
 from consort_check_backend.store import DEMO_EMAIL, now
 
 from .conftest import bearer
@@ -52,9 +53,14 @@ def test_passwords_are_stored_hashed(client, store):
     assert verify_password("plaintext-pw", su.password_hash)
 
 
+def _token_row(store, token_hash):
+    with store.session() as s:
+        return s.get(TokenRow, token_hash)
+
+
 def test_tokens_are_stored_hashed(client, store, demo_token):
-    assert demo_token not in store.tokens
-    assert hash_token(demo_token) in store.tokens
+    assert _token_row(store, demo_token) is None
+    assert _token_row(store, hash_token(demo_token)) is not None
 
 
 def test_login_wrong_password(client):
@@ -81,9 +87,10 @@ def test_invalid_token_rejected(client):
 
 
 def test_expired_token_rejected(client, store, demo_token):
-    store.tokens[hash_token(demo_token)].expires_at = now() - timedelta(seconds=1)
+    with store.session() as s:
+        s.get(TokenRow, hash_token(demo_token)).expires_at = now() - timedelta(seconds=1)
     assert client.get("/api/auth/me", headers=bearer(demo_token)).status_code == 401
-    assert hash_token(demo_token) not in store.tokens
+    assert _token_row(store, hash_token(demo_token)) is None
 
 
 def test_logout_revokes_token(client, demo_token):

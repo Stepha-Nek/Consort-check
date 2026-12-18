@@ -224,3 +224,9 @@ __marimo__/
 
 # Frontend lives in its own repo (github.com/Stepha-Nek/consort-trial-clarity-check)
 frontend/
+
+# Local SQLite databases
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

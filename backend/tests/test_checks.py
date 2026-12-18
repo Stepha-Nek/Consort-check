@@ -6,6 +6,7 @@ import pytest
 from fpdf import FPDF
 from pypdf import PdfReader
 
+from consort_check_backend.db import CheckRow
 from consort_check_backend.routers.checks import MAX_UPLOAD_BYTES
 from consort_check_backend.store import now
 
@@ -207,9 +208,10 @@ def test_delete_check(client):
 
 def test_expired_checks_are_purged(client, store):
     cid = create_text(client)
-    store.checks[cid].check.delete_after = now() - timedelta(seconds=1)
+    store.update_check(cid, delete_after=now() - timedelta(seconds=1))
     assert client.get(f"/api/checks/{cid}").status_code == 404
-    assert cid not in store.checks
+    with store.session() as s:
+        assert s.get(CheckRow, cid) is None
 
 
 def test_document_of_error_check(client):

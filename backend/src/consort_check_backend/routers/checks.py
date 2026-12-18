@@ -16,7 +16,7 @@ from ..models import (
 )
 from ..processing import run_check
 from ..seed import build_checklist
-from ..store import StoredCheck, summarise
+from ..store import StoredCheck
 
 router = APIRouter(prefix="/api/checks", tags=["checks"])
 
@@ -119,16 +119,11 @@ def get_document(sc: CheckDep) -> CheckDocument:
 
 @router.patch("/{check_id}/items/{item_id}", response_model=ItemResult, operation_id="patchItem")
 def patch_item(item_id: str, body: PatchItemRequest, sc: CheckDep, store: StoreDep) -> ItemResult:
-    with store.lock:
-        result = next((r for r in sc.check.results if r.item_id == item_id), None)
-        if result is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "This checklist item was not found.")
-        result.user_override = body.user_override
-        location = (body.user_location or "").strip()
-        result.user_location = location or None
-        if sc.check.status == "done":
-            sc.check.summary = summarise(sc.check.results)
-        return result.model_copy()
+    location = (body.user_location or "").strip() or None
+    result = store.update_item(sc.check.check_id, item_id, body.user_override, location)
+    if result is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This checklist item was not found.")
+    return result
 
 
 @router.get(

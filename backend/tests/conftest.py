@@ -46,16 +46,18 @@ This trial was funded by a national research grant. The funder had no role in th
 
 @pytest.fixture
 def app():
-    return create_app(Settings(cors_origins=["http://localhost:5173"], stage_delay=0, seed=True))
+    # A fresh in-memory SQLite database per test.
+    return create_app(Settings(cors_origins=["http://localhost:5173"], stage_delay=0, seed=True, database_url="sqlite://"))
 
 
 @pytest.fixture
 def client(app):
-    return TestClient(app)
+    with TestClient(app) as c:  # runs the lifespan: creates the schema and seeds
+        yield c
 
 
 @pytest.fixture
-def store(app):
+def store(app, client):
     return app.state.store
 
 

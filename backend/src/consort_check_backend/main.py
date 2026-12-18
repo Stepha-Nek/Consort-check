@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from fastapi import FastAPI, Request, status
@@ -11,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from . import routers
+from .db import DEFAULT_DATABASE_URL, create_schema, make_engine
 from .store import Store, seed
 
 
@@ -28,6 +31,8 @@ class Settings:
     # Pause between processing stages so the progress UI is visible.
     stage_delay: float = field(default_factory=lambda: float(os.environ.get("STAGE_DELAY", "1.0")))
     seed: bool = field(default_factory=lambda: os.environ.get("SEED", "1") != "0")
+    # Any SQLAlchemy URL, e.g. sqlite:///./consort_check.db or postgresql+psycopg://user:pw@host/db
+    database_url: str = field(default_factory=lambda: os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL))
 
 
 def _validation_message(exc: RequestValidationError) -> str:
@@ -42,15 +47,26 @@ def _validation_message(exc: RequestValidationError) -> str:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
+    # Creating the engine doesn't connect; the database is first touched at start-up.
+    store = Store(make_engine(settings.database_url))
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        create_schema(store.engine)
+        store.purge_expired()
+        if settings.seed:
+            seed(store)
+        yield
+        store.engine.dispose()
+
     app = FastAPI(
         title="CONSORT Check API",
         version="0.1.0",
         description="Backend for CONSORT Check. See openapi.yaml at the repo root.",
+        lifespan=lifespan,
     )
     app.state.settings = settings
-    app.state.store = Store()
-    if settings.seed:
-        seed(app.state.store)
+    app.state.store = store
 
     app.add_middleware(
         CORSMiddleware,
