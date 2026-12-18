@@ -1,4 +1,4 @@
-.PHONY: dev backend frontend install test
+.PHONY: dev backend frontend install test docker docker-run
 
 dev: ## Run backend (:8091) and frontend (:8080) together; Ctrl-C stops both
 	@trap 'kill 0' INT TERM EXIT; \
@@ -19,3 +19,9 @@ install: ## Install backend and frontend dependencies
 test: ## Run backend and frontend tests
 	$(MAKE) -C backend test
 	cd frontend && npm test
+
+docker: ## Build the all-in-one Docker image
+	docker build -t consort-check .
+
+docker-run: docker ## Build and run it at http://localhost:8000
+	docker run --rm -p 8000:8000 -v consort-data:/data consort-check

@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from . import routers
 from .db import DEFAULT_DATABASE_URL, create_schema, make_engine
+from .frontend import mount_frontend
 from .store import Store, seed
 
 
@@ -33,6 +34,8 @@ class Settings:
     seed: bool = field(default_factory=lambda: os.environ.get("SEED", "1") != "0")
     # Any SQLAlchemy URL, e.g. sqlite:///./consort_check.db or postgresql+psycopg://user:pw@host/db
     database_url: str = field(default_factory=lambda: os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL))
+    # Directory with the built frontend (frontend/.output/public). Unset: API only.
+    frontend_dir: str | None = field(default_factory=lambda: os.environ.get("FRONTEND_DIR") or None)
 
 
 def _validation_message(exc: RequestValidationError) -> str:
@@ -87,6 +90,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routers.auth.router)
     app.include_router(routers.checklists.router)
     app.include_router(routers.checks.router)
+    if settings.frontend_dir:
+        mount_frontend(app, settings.frontend_dir)  # last: a catch-all for non-API paths
     return app
 
 

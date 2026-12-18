@@ -14,6 +14,9 @@ export default defineConfig({
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
     server: { entry: "server" },
+    // `SPA_BUILD=1 npm run build` (used by the Dockerfile) emits a static index.html
+    // shell plus assets instead of an SSR server, so the FastAPI backend can serve it.
+    ...(process.env["SPA_BUILD"] ? { spa: { enabled: true } } : {}),
   },
   vite: {
     server: {

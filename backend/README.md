@@ -22,7 +22,8 @@ Point the frontend at it with `VITE_API_URL=http://localhost:8091`.
 | `processing.py` | Parsing of text, DOCX and PDF; the keyword checker; the background job |
 | `export.py` | DOCX and PDF checklist export |
 | `routers/` | `auth`, `checklists`, `checks` |
-| `main.py` | `create_app()`: CORS, readable 422 errors, routers |
+| `frontend.py` | Serves the built frontend (static SPA) when `FRONTEND_DIR` is set |
+| `main.py` | `create_app()`: CORS, readable 422 errors, routers, optional frontend |
 
 ## Seed data
 
@@ -44,12 +45,24 @@ Auth is optional so the current frontend, which sends no `Authorization` header,
 | `CORS_ORIGINS` | `http://localhost:5173,http://localhost:8080,http://localhost:3000` | comma-separated |
 | `STAGE_DELAY` | `1.0` | seconds per processing stage, so the progress UI is visible |
 | `SEED` | `1` | `0` skips adding the demo data. Seeding is idempotent and re-creates demo checks that have expired |
+| `FRONTEND_DIR` | unset | directory with the built frontend (`frontend/.output/public`); the backend then serves it at `/` |
 | `DATABASE_URL` | `sqlite:///./consort_check.db` | any SQLAlchemy URL; `sqlite://` is an in-memory DB |
 
 ## Limitations
 
 - The checker matches keywords. It stands in for a real model-based checker and gives the right response shapes with real evidence offsets.
 - There is no rate limiting yet (the spec allows a 429 on `POST /api/checks`).
+
+## Docker
+
+The `Dockerfile` at the repo root builds the frontend as a static single-page app (`SPA_BUILD=1 npm run build`) and serves it from this backend, so the whole app is one container on one port:
+
+```bash
+docker build -t consort-check .
+docker run -p 8000:8000 -v consort-data:/data consort-check   # http://localhost:8000
+```
+
+The SQLite database lives in `/data` (keep it on a volume). Set `DATABASE_URL` to use another database, and `CORS_ORIGINS` is not needed since the frontend is same-origin.
 
 ## Database
 
