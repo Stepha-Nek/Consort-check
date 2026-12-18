@@ -1,4 +1,4 @@
-.PHONY: dev backend frontend install test integration docker docker-run
+.PHONY: dev backend frontend install test integration e2e docker docker-run
 
 dev: ## Run backend (:8091) and frontend (:8080) together; Ctrl-C stops both
 	@trap 'kill 0' INT TERM EXIT; \
@@ -22,6 +22,9 @@ test: ## Run backend and frontend tests
 
 integration: ## Run integration tests against a fresh docker-compose stack (needs Docker)
 	$(MAKE) -C backend integration
+
+e2e: ## Run Playwright browser tests against a fresh docker-compose stack (needs Docker)
+	cd e2e && npm ci && npx playwright install chromium && npx playwright test
 
 docker: ## Build the all-in-one Docker image
 	docker build -t consort-check .
