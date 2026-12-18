@@ -1,0 +1,579 @@
+openapi: 3.1.0
+info:
+  title: CONSORT Check API
+  version: 0.1.0
+  description: |
+    The backend contract expected by the frontend at
+    `frontend/consort-trial-clarity-check/src/lib/api/` (derived from `http.ts` and `types.ts`).
+
+    **Authentication:** optional. Accounts are not required: a check created without a
+    token is anonymous, and its random `check_id` acts as the only access token
+    (capability URL): whoever holds it can read, edit, export and delete that check.
+
+    Users can register or log in (`/api/auth/*`) to get a bearer token
+    (`Authorization: Bearer <token>`, valid 24 h). A check created with a token is owned
+    by that user: every `/api/checks/{check_id}*` call for it then needs the owner's
+    token (401 without one, 404 for any other user). Sending an invalid or expired token
+    is always a 401, even on endpoints where auth is optional.
+    `GET /api/checks`, `GET /api/auth/me` and `POST /api/auth/logout` require a token.
+
+    **Errors:** on any non-2xx response the frontend reads `detail` from a JSON body
+    (FastAPI's default `{"detail": "..."}`) and shows it to the user, so `detail`
+    should be a human-readable sentence.
+
+    **Base URL:** set in the frontend with `VITE_API_URL`; every path starts with `/api`.
+    CORS must allow the frontend's origin.
+
+    **Polling:** while `status` is not `done` or `error`, the frontend calls
+    `GET /api/checks/{check_id}` every 1.5 s.
+servers:
+  - url: http://localhost:8000
+    description: Local development
+
+security: []
+
+tags:
+  - name: auth
+  - name: checklists
+  - name: checks
+
+paths:
+  /api/auth/register:
+    post:
+      tags: [auth]
+      operationId: register
+      summary: Create an account and sign in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterRequest" }
+      responses:
+        "201":
+          description: Account created; a token is issued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /api/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Exchange email and password for a bearer token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Revoke the current token
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Signed out }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/auth/me:
+    get:
+      tags: [auth]
+      operationId: me
+      summary: The signed-in user
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/checklists:
+    get:
+      tags: [checklists]
+      operationId: listChecklists
+      summary: List available checklist versions
+      security: []
+      responses:
+        "200":
+          description: Available checklists
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ChecklistSummary" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/checklists/{code}:
+    get:
+      tags: [checklists]
+      operationId: getChecklist
+      summary: Get a full checklist (sections and items)
+      security: []
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/ChecklistCode" }
+      responses:
+        "200":
+          description: The checklist
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Checklist" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/checks:
+    get:
+      tags: [checks]
+      operationId: listMyChecks
+      summary: List the signed-in user's checks, newest first
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The user's checks
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/CheckListEntry" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [checks]
+      operationId: createCheck
+      summary: Upload a manuscript (file or pasted text) and start a check
+      description: |
+        Processing is asynchronous. The response returns at once with a `check_id`;
+        the client then polls `GET /api/checks/{check_id}`.
+        Exactly one of `file` or `text` is sent.
+      security: [{}, { bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [checklist_code]
+              properties:
+                checklist_code:
+                  $ref: "#/components/schemas/ChecklistCode"
+                file:
+                  type: string
+                  format: binary
+                  description: PDF or DOCX, at most 20 MB (the frontend checks the extension and size before upload).
+                text:
+                  type: string
+                  description: Pasted manuscript text.
+              oneOf:
+                - required: [file]
+                - required: [text]
+            encoding:
+              file:
+                contentType: application/pdf, application/vnd.openxmlformats-officedocument.wordprocessingml.document
+      responses:
+        "202":
+          description: Check accepted and queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateCheckResponse" }
+        "200":
+          description: Also accepted by the frontend (any 2xx with this body works)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateCheckResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
+  /api/checks/{check_id}:
+    parameters:
+      - $ref: "#/components/parameters/CheckId"
+    get:
+      tags: [checks]
+      operationId: getCheck
+      summary: Get status, summary and item results
+      description: |
+        `summary` is null until `status` is `done`. When processing fails, `status` is
+        `error` and `error` holds a user-facing message (this is still a 200 response).
+      security: [{}, { bearerAuth: [] }]
+      responses:
+        "200":
+          description: The check
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Check" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [checks]
+      operationId: deleteCheck
+      summary: Delete the check, its file and parsed text immediately
+      security: [{}, { bearerAuth: [] }]
+      responses:
+        "204":
+          description: Deleted (no body)
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/checks/{check_id}/document:
+    parameters:
+      - $ref: "#/components/parameters/CheckId"
+    get:
+      tags: [checks]
+      operationId: getDocument
+      summary: Get the parsed manuscript used for the text view
+      security: [{}, { bearerAuth: [] }]
+      responses:
+        "200":
+          description: The parsed document
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CheckDocument" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/checks/{check_id}/items/{item_id}:
+    parameters:
+      - $ref: "#/components/parameters/CheckId"
+      - name: item_id
+        in: path
+        required: true
+        schema: { type: string }
+        example: consort-2025-5a
+    patch:
+      tags: [checks]
+      operationId: patchItem
+      summary: Set the user's override and/or manual location for one item
+      description: |
+        Both fields are always sent; `null` clears them. The server should recompute
+        the check's `summary`, which counts `user_override ?? status`.
+      security: [{}, { bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PatchItemRequest" }
+      responses:
+        "200":
+          description: The updated item
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ItemResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /api/checks/{check_id}/export:
+    parameters:
+      - $ref: "#/components/parameters/CheckId"
+    get:
+      tags: [checks]
+      operationId: exportCheck
+      summary: Download the pre-filled checklist as DOCX or PDF
+      security: [{}, { bearerAuth: [] }]
+      parameters:
+        - name: format
+          in: query
+          required: true
+          schema: { $ref: "#/components/schemas/ExportFormat" }
+      responses:
+        "200":
+          description: |
+            The file. The frontend takes the download name from `Content-Disposition`
+            (`filename="..."`), falling back to `consort-check.{format}`. If CORS is in use,
+            the server must send `Access-Control-Expose-Headers: Content-Disposition`.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+              example: attachment; filename="consort-check-3f9a.docx"
+          content:
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema: { type: string, format: binary }
+            application/pdf:
+              schema: { type: string, format: binary }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Check not finished yet. The frontend shows a generic "Export failed (status)" message; the body is not read.
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Opaque token from `POST /api/auth/login` or `/api/auth/register`.
+
+  parameters:
+    CheckId:
+      name: check_id
+      in: path
+      required: true
+      description: Random identifier returned by `POST /api/checks`. Acts as the access token.
+      schema: { type: string }
+
+  responses:
+    Unauthorized:
+      description: Missing, invalid or expired bearer token
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, example: Bearer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            detail: Please sign in to continue.
+    Error:
+      description: Error with a user-facing message
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    NotFound:
+      description: Check not found, deleted or expired
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            detail: This check was not found. It may have been deleted.
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: string
+          description: Human-readable message shown to the user.
+
+    ChecklistCode:
+      type: string
+      enum: [consort-2010, consort-2025]
+
+    ChecklistSummary:
+      type: object
+      required: [code, name, published_year]
+      properties:
+        code: { $ref: "#/components/schemas/ChecklistCode" }
+        name: { type: string, example: CONSORT 2025 }
+        published_year: { type: integer, example: 2025 }
+
+    ChecklistItem:
+      type: object
+      required: [id, number, text, guidance, allows_na]
+      properties:
+        id: { type: string, example: consort-2025-5a }
+        number: { type: string, example: 5a }
+        text: { type: string }
+        guidance: { type: string }
+        allows_na: { type: boolean }
+
+    ChecklistSection:
+      type: object
+      required: [code, title, items]
+      properties:
+        code:
+          type: string
+          description: |
+            Section code. The frontend maps `title_abstract` → abstract,
+            `open_science` and `other` → declarations, and otherwise uses the code
+            as a document section kind (e.g. `introduction`, `methods`, `results`, `discussion`).
+          example: methods
+        title: { type: string }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ChecklistItem" }
+
+    Checklist:
+      type: object
+      required: [code, name, sections]
+      properties:
+        code: { $ref: "#/components/schemas/ChecklistCode" }
+        name: { type: string }
+        sections:
+          type: array
+          items: { $ref: "#/components/schemas/ChecklistSection" }
+
+    CreateCheckResponse:
+      type: object
+      required: [check_id]
+      properties:
+        check_id: { type: string }
+
+    CheckStatus:
+      type: string
+      enum: [queued, parsing, checking, done, error]
+
+    ItemStatus:
+      type: string
+      enum: [reported, possible, not_found, na]
+
+    UserOverride:
+      type: [string, "null"]
+      enum: [na, reported, null]
+
+    Evidence:
+      type: object
+      required: [paragraph_id, start, end, quote]
+      properties:
+        paragraph_id: { type: string, description: "A `Paragraph.id` from the document." }
+        start: { type: integer, description: Character offset of the quote within that paragraph's text. }
+        end: { type: integer, description: Exclusive end offset. }
+        quote: { type: string }
+
+    ItemResult:
+      type: object
+      required:
+        [item_id, number, section_code, status, evidence, rationale, suggestion,
+         confidence, user_override, user_location]
+      properties:
+        item_id: { type: string }
+        number: { type: string }
+        section_code: { type: string }
+        status: { $ref: "#/components/schemas/ItemStatus" }
+        evidence:
+          type: array
+          items: { $ref: "#/components/schemas/Evidence" }
+        rationale: { type: string }
+        suggestion: { type: [string, "null"] }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        user_override: { $ref: "#/components/schemas/UserOverride" }
+        user_location: { type: [string, "null"] }
+
+    CheckSummary:
+      type: object
+      required: [reported, possible, not_found, na, total]
+      description: Counts by effective status (`user_override ?? status`).
+      properties:
+        reported: { type: integer }
+        possible: { type: integer }
+        not_found: { type: integer }
+        na: { type: integer }
+        total: { type: integer }
+
+    Check:
+      type: object
+      required:
+        [check_id, checklist_code, filename, status, error, created_at,
+         delete_after, summary, results]
+      properties:
+        check_id: { type: string }
+        checklist_code: { $ref: "#/components/schemas/ChecklistCode" }
+        filename:
+          type: string
+          description: Uploaded file name, or e.g. `pasted-text.txt` for pasted text.
+        status: { $ref: "#/components/schemas/CheckStatus" }
+        error: { type: [string, "null"], description: User-facing message when status is `error`. }
+        created_at: { type: string, format: date-time }
+        delete_after: { type: string, format: date-time, description: created_at + 24 h. }
+        summary:
+          oneOf:
+            - $ref: "#/components/schemas/CheckSummary"
+            - type: "null"
+        results:
+          type: array
+          items: { $ref: "#/components/schemas/ItemResult" }
+
+    DocumentSectionKind:
+      type: string
+      enum: [title, abstract, introduction, methods, results, discussion, declarations, other]
+
+    Paragraph:
+      type: object
+      required: [id, text, page, start, end, subheading]
+      properties:
+        id: { type: string }
+        text: { type: string }
+        page: { type: [integer, "null"] }
+        start: { type: integer }
+        end: { type: integer }
+        subheading: { type: [string, "null"] }
+
+    DocumentSection:
+      type: object
+      required: [id, kind, heading, paragraphs]
+      properties:
+        id: { type: string }
+        kind: { $ref: "#/components/schemas/DocumentSectionKind" }
+        heading: { type: string }
+        paragraphs:
+          type: array
+          items: { $ref: "#/components/schemas/Paragraph" }
+
+    CheckDocument:
+      type: object
+      required: [title, sections]
+      properties:
+        title: { type: string }
+        sections:
+          type: array
+          items: { $ref: "#/components/schemas/DocumentSection" }
+
+    PatchItemRequest:
+      type: object
+      required: [user_override, user_location]
+      properties:
+        user_override: { $ref: "#/components/schemas/UserOverride" }
+        user_location: { type: [string, "null"] }
+
+    ExportFormat:
+      type: string
+      enum: [docx, pdf]
+
+    RegisterRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 128 }
+        name: { type: [string, "null"], maxLength: 100 }
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string }
+        password: { type: string }
+
+    User:
+      type: object
+      required: [id, email, name, created_at]
+      properties:
+        id: { type: string }
+        email: { type: string }
+        name: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_at, user]
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, enum: [bearer] }
+        expires_at: { type: string, format: date-time }
+        user: { $ref: "#/components/schemas/User" }
+
+    CheckListEntry:
+      type: object
+      required: [check_id, checklist_code, filename, status, created_at, delete_after]
+      properties:
+        check_id: { type: string }
+        checklist_code: { $ref: "#/components/schemas/ChecklistCode" }
+        filename: { type: string }
+        status: { $ref: "#/components/schemas/CheckStatus" }
+        created_at: { type: string, format: date-time }
+        delete_after: { type: string, format: date-time }

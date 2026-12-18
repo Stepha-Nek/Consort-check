@@ -1,0 +1,40 @@
+# CONSORT Check with Postgres.
+#
+#   docker compose up --build      -> http://localhost:8000
+#   docker compose down            (add -v to also delete the database)
+#
+# Ports and credentials can be overridden from the shell or a .env file,
+# e.g. APP_PORT=8001 DB_PORT=5433 docker compose up.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sdip}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sdip}
+      POSTGRES_DB: ${POSTGRES_DB:-sdip}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    build: .
+    image: consort-check
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-sdip}:${POSTGRES_PASSWORD:-sdip}@db:5432/${POSTGRES_DB:-sdip}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
