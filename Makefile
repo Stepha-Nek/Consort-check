@@ -1,4 +1,4 @@
-.PHONY: dev backend frontend install test docker docker-run
+.PHONY: dev backend frontend install test integration docker docker-run
 
 dev: ## Run backend (:8091) and frontend (:8080) together; Ctrl-C stops both
 	@trap 'kill 0' INT TERM EXIT; \
@@ -19,6 +19,9 @@ install: ## Install backend and frontend dependencies
 test: ## Run backend and frontend tests
 	$(MAKE) -C backend test
 	cd frontend && npm test
+
+integration: ## Run integration tests against a fresh docker-compose stack (needs Docker)
+	$(MAKE) -C backend integration
 
 docker: ## Build the all-in-one Docker image
 	docker build -t consort-check .
