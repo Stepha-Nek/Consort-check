@@ -2,7 +2,12 @@
 
 Only portable SQLAlchemy types are used (`String`, `Text`, `JSON`, a UTC
 `DateTime`), so the same tables work on SQLite and Postgres. Which database is
-used is decided entirely by the URL passed to `make_engine()` (`DATABASE_URL`).
+used is decided entirely by the URL passed to `make_engine()` (`DATABASE_URL`):
+
+    sqlite:///./consort_check.db
+    postgresql://user:password@host:5432/dbname   (postgres:// also accepted)
+
+Postgres URLs without an explicit driver use psycopg 3, the driver installed.
 """
 
 from __future__ import annotations
@@ -11,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import JSON, DateTime, Engine, ForeignKey, String, Text, create_engine, event
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.types import TypeDecorator
@@ -81,9 +86,23 @@ class CheckRow(Base):
     document: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
 
+def normalize_url(url: str) -> URL:
+    """Parse `url`, pointing driverless Postgres URLs at psycopg 3.
+
+    SQLAlchemy maps a bare `postgresql://` to psycopg2, which isn't installed,
+    and doesn't accept the `postgres://` scheme many hosts hand out.
+    """
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url.removeprefix("postgres://")
+    parsed = make_url(url)
+    if parsed.drivername == "postgresql":
+        parsed = parsed.set(drivername="postgresql+psycopg")
+    return parsed
+
+
 def make_engine(url: str) -> Engine:
     """Create an engine for `url`, applying the per-backend settings it needs."""
-    parsed = make_url(url)
+    parsed = normalize_url(url)
     kwargs: dict[str, Any] = {}
     if parsed.get_backend_name() == "sqlite":
         # FastAPI runs sync endpoints and background tasks in a thread pool.
@@ -94,7 +113,7 @@ def make_engine(url: str) -> Engine:
     else:
         kwargs["pool_pre_ping"] = True
 
-    engine = create_engine(url, **kwargs)
+    engine = create_engine(parsed, **kwargs)
 
     if parsed.get_backend_name() == "sqlite":
 

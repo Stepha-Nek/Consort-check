@@ -1,6 +1,9 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
+from consort_check_backend.db import Base, make_engine
 from consort_check_backend.main import Settings, create_app
 from consort_check_backend.store import DEMO_EMAIL, DEMO_PASSWORD
 
@@ -44,10 +47,24 @@ This trial was funded by a national research grant. The funder had no role in th
 """
 
 
+# Set TEST_DATABASE_URL (e.g. postgresql://sdip:sdip@localhost:5432/sdip_test) to run
+# the suite against that database instead. Its tables are dropped before each test.
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
+
+
+def fresh_database_url() -> str:
+    """A URL for an empty database: in-memory SQLite, or TEST_DATABASE_URL wiped clean."""
+    if not TEST_DATABASE_URL:
+        return "sqlite://"
+    engine = make_engine(TEST_DATABASE_URL)
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+    return TEST_DATABASE_URL
+
+
 @pytest.fixture
 def app():
-    # A fresh in-memory SQLite database per test.
-    return create_app(Settings(cors_origins=["http://localhost:5173"], stage_delay=0, seed=True, database_url="sqlite://"))
+    return create_app(Settings(cors_origins=["http://localhost:5173"], stage_delay=0, seed=True, database_url=fresh_database_url()))
 
 
 @pytest.fixture

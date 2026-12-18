@@ -3,6 +3,9 @@
 #   docker build -t consort-check .
 #   docker run -p 8000:8000 -v consort-data:/data consort-check
 #   -> http://localhost:8000 (API under /api, docs at /docs)
+#
+# SQLite on the /data volume by default; for Postgres pass a URL instead:
+#   docker run -p 8000:8000 -e DATABASE_URL=postgresql://user:pass@host:5432/db consort-check
 
 # ---------- 1. Build the frontend as a static single-page app ----------
 FROM node:24-slim AS frontend

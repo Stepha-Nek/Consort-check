@@ -3,7 +3,9 @@ from fastapi.testclient import TestClient
 from consort_check_backend.main import Settings, create_app
 from consort_check_backend.store import DEMO_EMAIL, DEMO_PASSWORD
 
-from .conftest import MANUSCRIPT, bearer
+from consort_check_backend.db import normalize_url
+
+from .conftest import MANUSCRIPT, TEST_DATABASE_URL, bearer, fresh_database_url
 
 
 def _app(url: str):
@@ -11,7 +13,7 @@ def _app(url: str):
 
 
 def test_data_survives_restart(tmp_path):
-    url = f"sqlite:///{tmp_path / 'test.db'}"
+    url = fresh_database_url() if TEST_DATABASE_URL else f"sqlite:///{tmp_path / 'test.db'}"
 
     with TestClient(_app(url)) as c:
         token = c.post("/api/auth/register", json={"email": "p@example.com", "password": "password123"}).json()["access_token"]
@@ -36,3 +38,10 @@ def test_datetimes_are_timezone_aware(store):
     sc = store.get_check("demo")
     assert sc.check.created_at.tzinfo is not None
     assert sc.check.delete_after.tzinfo is not None
+
+
+def test_postgres_urls_use_psycopg():
+    for url in ("postgresql://u:p@h/db", "postgres://u:p@h/db"):
+        assert normalize_url(url).drivername == "postgresql+psycopg"
+    assert normalize_url("postgresql+psycopg2://u:p@h/db").drivername == "postgresql+psycopg2"
+    assert normalize_url("sqlite:///x.db").drivername == "sqlite"
