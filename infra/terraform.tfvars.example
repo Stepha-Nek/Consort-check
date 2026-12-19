@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars and adjust.
+region = "eu-west-1"
+
+# name            = "consort-check"
+# certificate_arn = "arn:aws:acm:eu-west-1:123456789012:certificate/..."  # enables HTTPS
+# seed            = false   # true adds demo data incl. the public demo@example.com login
