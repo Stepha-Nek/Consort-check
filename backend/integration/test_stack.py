@@ -10,7 +10,7 @@ def test_services_are_healthy(stack):
 
 
 def test_health_endpoint(api):
-    assert api.get("/api/health").json() == {"status": "ok"}
+    assert api.get("/api/health").json()["status"] == "ok"
 
 
 def test_frontend_is_served(api):

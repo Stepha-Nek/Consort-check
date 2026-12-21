@@ -242,6 +242,7 @@ Resources:
                     environment:
                       DATABASE_URL: postgresql://consort:${!POSTGRES_PASSWORD}@db:5432/consort
                       SEED: "${Seed}"
+                      APP_VERSION: "${!IMAGE_TAG}"
                       # Trust X-Forwarded-* from Caddy (the app port isn't published).
                       FORWARDED_ALLOW_IPS: "*"
                     depends_on:

@@ -14,12 +14,15 @@ NAME=${STACK_NAME:-consort-check-ec2}
 REGION=${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region || true)}}
 [ -n "$REGION" ] || { echo "Set AWS_REGION" >&2; exit 1; }
 export AWS_DEFAULT_REGION=$REGION
+# CFN_ROLE_ARN: optional CloudFormation service role (CI passes the one from github-oidc.yaml).
+ROLE=()
+[ -n "${CFN_ROLE_ARN:-}" ] && ROLE=(--role-arn "$CFN_ROLE_ARN")
 cfn() { aws cloudformation "$@"; }
 
 echo "==> Account: $(aws sts get-caller-identity --query Arn --output text), region $REGION"
 
 echo "==> ECR stack ($NAME-ecr)"
-cfn deploy --stack-name "$NAME-ecr" --template-file ecr.yaml \
+cfn deploy "${ROLE[@]}" --stack-name "$NAME-ecr" --template-file ecr.yaml \
   --parameter-overrides "RepositoryName=$NAME" --no-fail-on-empty-changeset
 REPO=$(cfn describe-stacks --stack-name "$NAME-ecr" \
   --query "Stacks[0].Outputs[?OutputKey=='RepositoryUri'].OutputValue" --output text)
@@ -52,19 +55,20 @@ else
   echo "==> Updating stack $NAME"
 fi
 
-cfn deploy --stack-name "$NAME" --template-file stack.yaml --capabilities CAPABILITY_IAM \
+cfn deploy "${ROLE[@]}" --stack-name "$NAME" --template-file stack.yaml --capabilities CAPABILITY_IAM \
   --parameter-overrides "${PARAMS[@]}" --no-fail-on-empty-changeset
 
 URL=$(cfn describe-stacks --stack-name "$NAME" \
   --query "Stacks[0].Outputs[?OutputKey=='Url'].OutputValue" --output text)
 
-echo "==> Waiting for $URL/api/health (certificate issuance / rollout)"
+echo "==> Waiting for $URL/api/health to report version $TAG (certificate issuance / rollout)"
 for _ in $(seq 60); do
-  if curl -fsS --max-time 5 "$URL/api/health" >/dev/null 2>&1; then
+  if curl -fsS --max-time 5 "$URL/api/health" 2>/dev/null | grep -q "\"version\":\"$TAG\""; then
     echo "==> Deployed: $URL  (image $TAG)"
+    [ -n "${GITHUB_OUTPUT:-}" ] && { echo "url=$URL"; echo "tag=$TAG"; } >> "$GITHUB_OUTPUT"
     exit 0
   fi
   sleep 5
 done
-echo "Not answering yet. Logs: aws logs tail /$NAME --follow" >&2
+echo "$URL is not serving $TAG yet. Logs: aws logs tail /$NAME --follow" >&2
 exit 1

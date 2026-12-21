@@ -1,0 +1,178 @@
+# CI/CD for CONSORT Check.
+#
+#   backend ─┐            ┌─ integration ─┐
+#            ├─(both ok)──┤               ├─(main only)── deploy ── verify
+#   frontend ┘            └─ e2e ─────────┘
+#
+# Deploy runs on pushes to main (and manual runs on main). It assumes an AWS role through
+# GitHub OIDC; set it up once with infra/github-oidc.yaml, then add the repository variables
+# AWS_DEPLOY_ROLE_ARN and AWS_CFN_ROLE_ARN (and optionally AWS_REGION). See infra/ec2/README.md.
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --locked
+      - run: uv run pytest
+
+  frontend:
+    name: Frontend tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
+  integration:
+    name: Integration tests (docker compose)
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --locked
+        working-directory: backend
+      # The test session builds and starts its own compose project, then removes it.
+      - run: make integration
+      - name: Stack logs
+        if: failure()
+        run: docker compose -p consort-check-it logs --tail 200 || true
+
+  e2e:
+    name: End-to-end tests (Playwright)
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: e2e
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      # globalSetup builds and starts the compose stack; globalTeardown removes it.
+      - run: npx playwright test
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          retention-days: 7
+
+  deploy:
+    name: Deploy to AWS
+    needs: [integration, e2e]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.url }}
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC token for AssumeRoleWithWebIdentity
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      STACK_NAME: consort-check-ec2
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check deploy settings
+        env:
+          DEPLOY_ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          CFN_ROLE: ${{ vars.AWS_CFN_ROLE_ARN }}
+        run: |
+          [ -n "$DEPLOY_ROLE" ] && [ -n "$CFN_ROLE" ] || {
+            echo "::error::Set the repository variables AWS_DEPLOY_ROLE_ARN and AWS_CFN_ROLE_ARN (outputs of infra/github-oidc.yaml)."
+            exit 1
+          }
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gh-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # The new version is applied by cfn-hup on the instance, so it must be running.
+      - name: Start the instance if it is stopped
+        run: |
+          ids=$(aws ec2 describe-instances \
+            --filters "Name=tag:aws:cloudformation:stack-name,Values=$STACK_NAME" "Name=instance-state-name,Values=stopped,stopping" \
+            --query 'Reservations[].Instances[].InstanceId' --output text)
+          if [ -n "$ids" ]; then
+            echo "Starting $ids"
+            aws ec2 wait instance-stopped --instance-ids $ids
+            aws ec2 start-instances --instance-ids $ids >/dev/null
+            aws ec2 wait instance-running --instance-ids $ids
+          fi
+
+      # Builds and pushes the image (tagged with the commit), updates the stacks, and waits
+      # until /api/health reports the new tag.
+      - name: Deploy
+        id: deploy
+        env:
+          CFN_ROLE_ARN: ${{ vars.AWS_CFN_ROLE_ARN }}
+        run: infra/ec2/deploy.sh
+
+      - name: Verify deployment
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+          TAG: ${{ steps.deploy.outputs.tag }}
+        run: |
+          set -euo pipefail
+          health=$(curl -fsS --retry 5 --retry-delay 5 --retry-all-errors --max-time 10 "$URL/api/health")
+          echo "health: $health"
+          status=$(jq -r .status <<<"$health")
+          version=$(jq -r .version <<<"$health")
+          [ "$status" = ok ] || { echo "::error::health status is '$status'"; exit 1; }
+          [ "$version" = "$TAG" ] || { echo "::error::serving '$version', expected '$TAG'"; exit 1; }
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$URL/")
+          [ "$code" = 200 ] || { echo "::error::$URL/ answered $code"; exit 1; }
+          echo "### Deployed \`$TAG\` to $URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Instance logs
+        if: failure()
+        run: aws logs tail "/$STACK_NAME" --since 15m || true

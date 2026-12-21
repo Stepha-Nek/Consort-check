@@ -18,9 +18,38 @@ Re-run `deploy.sh` to ship a new version: it pushes an image tagged with the git
 updates the stack. cfn-hup on the instance applies the change (pull + `docker compose up`) within
 about a minute. It does not stop or replace the instance.
 
+`/api/health` returns the deployed image tag as `version`, and `deploy.sh` waits until the new tag
+is the one answering.
+
+## CI/CD (GitHub Actions)
+
+`.github/workflows/ci.yml` runs backend and frontend tests in parallel. Then it runs the integration
+tests and the Playwright tests, each against its own docker-compose stack. On pushes to `main` it
+also deploys with `deploy.sh` and checks `/api/health` for the new version. If the instance is
+stopped, the workflow starts it first.
+
+The deploy job has no stored AWS keys: it assumes a role through GitHub OIDC. One-time setup:
+
+```bash
+aws cloudformation deploy --stack-name consort-check-github-oidc \
+  --template-file infra/github-oidc.yaml --capabilities CAPABILITY_NAMED_IAM \
+  --region us-east-1   # add --parameter-overrides CreateOidcProvider=false if the account already has the GitHub provider
+aws cloudformation describe-stacks --stack-name consort-check-github-oidc --region us-east-1 \
+  --query 'Stacks[0].Outputs' --output table
+gh variable set AWS_DEPLOY_ROLE_ARN --body <DeployRoleArn>
+gh variable set AWS_CFN_ROLE_ARN --body <CfnExecutionRoleArn>
+gh variable set AWS_REGION --body us-east-1   # optional, us-east-1 is the default
+```
+
+The role trusts only jobs in the repository's `production` environment. In the repository settings,
+under Environments, you can make that environment require approval before each deploy. The role can
+push to the ECR repository and drive the two stacks. CloudFormation creates the resources with the
+separate `CfnExecutionRole`.
+
 | File | Contents |
 |---|---|
 | `ecr.yaml` | ECR repository (separate stack, because the image must exist before the instance boots) |
+| `../github-oidc.yaml` | GitHub OIDC provider, the role the deploy job assumes, and the CloudFormation execution role |
 | `stack.yaml` | VPC + public subnet, security group (80/443 only), Elastic IP, EC2 instance with IAM role, encrypted data volume for Postgres, Postgres password in Secrets Manager, CloudWatch log group |
 
 Notes
