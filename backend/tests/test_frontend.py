@@ -33,7 +33,7 @@ def test_static_files_are_served(spa_client):
 
 def test_api_still_works_and_unknown_api_paths_404(spa_client):
     assert spa_client.get("/api/checks/demo").json()["check_id"] == "demo"
-    assert spa_client.get("/api/health").json() == {"status": "ok"}
+    assert spa_client.get("/api/health").json()["status"] == "ok"
     r = spa_client.get("/api/nope")
     assert r.status_code == 404
     assert r.headers["content-type"] == "application/json"

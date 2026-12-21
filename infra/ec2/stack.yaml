@@ -1,0 +1,360 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  CONSORT Check on a single EC2 instance: the app, Postgres and Caddy (automatic
+  HTTPS/WSS via Let's Encrypt) run with Docker Compose. Deploy with infra/ec2/deploy.sh.
+
+Parameters:
+  ImageRepository:
+    Type: String
+    Description: ECR repository URI holding the app image (output of the ECR stack).
+  ImageTag:
+    Type: String
+    Description: Image tag to run. Changing it rolls out the new image in place (cfn-hup).
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: >
+      Amazon Linux 2023 x86_64 AMI. Passed once at creation by deploy.sh and then kept,
+      so a newer AMI never replaces the instance (and its data) on a routine deploy.
+  InstanceType:
+    Type: String
+    Default: t3.small
+  DomainName:
+    Type: String
+    Default: ""
+    Description: >
+      Optional hostname whose DNS A record points at the stack's ElasticIp output.
+      Empty: <elastic-ip>.sslip.io is used, which works with no DNS setup.
+  AcmeEmail:
+    Type: String
+    Default: ""
+    Description: Optional email for Let's Encrypt expiry notices.
+  Seed:
+    Type: String
+    Default: "0"
+    AllowedValues: ["0", "1"]
+    Description: 1 adds the demo data, including a demo user whose password is public.
+  DataVolumeSize:
+    Type: Number
+    Default: 20
+    Description: GiB for the Postgres data volume.
+
+Conditions:
+  HasDomain: !Not [!Equals [!Ref DomainName, ""]]
+  HasAcmeEmail: !Not [!Equals [!Ref AcmeEmail, ""]]
+
+Resources:
+  # ---------------------------------------------------------------- network
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Subnet
+      RouteTableId: !Ref RouteTable
+
+  # Only the web ports. No SSH: shell access is through SSM Session Manager.
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: CONSORT Check web traffic
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: HTTP (ACME + redirect) }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS / WSS }
+        - { IpProtocol: udp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTP/3 }
+
+  # The Elastic IP sits on a network interface created before the instance, so the
+  # public address (and thus the hostname) is live when Caddy first asks for a cert.
+  NetworkInterface:
+    Type: AWS::EC2::NetworkInterface
+    Properties:
+      SubnetId: !Ref Subnet
+      GroupSet: [!Ref SecurityGroup]
+
+  ElasticIp:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+
+  ElasticIpAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ElasticIp.AllocationId
+      NetworkInterfaceId: !Ref NetworkInterface
+
+  # ---------------------------------------------------------------- storage
+  # Postgres data lives on its own volume; deleting the stack keeps a snapshot.
+  DataVolume:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Size: !Ref DataVolumeSize
+      VolumeType: gp3
+      Encrypted: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-data" }]
+
+  DbSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: !Sub Postgres password for ${AWS::StackName}
+      GenerateSecretString:
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /${AWS::StackName}
+      RetentionInDays: 30
+
+  # ---------------------------------------------------------------- instance
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+      Policies:
+        - PolicyName: app
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref DbSecret
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${LogGroup.Arn}:*
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  Instance:
+    Type: AWS::EC2::Instance
+    DependsOn: [ElasticIpAssociation, DefaultRoute]
+    CreationPolicy:
+      ResourceSignal:
+        Timeout: PT20M
+    Metadata:
+      AWS::CloudFormation::Init:
+        configSets:
+          setup: [install, app]
+          deploy: [app]
+        install:
+          files:
+            /etc/cfn/cfn-hup.conf:
+              mode: "000400"
+              content: !Sub |
+                [main]
+                stack=${AWS::StackId}
+                region=${AWS::Region}
+                interval=1
+            /etc/cfn/hooks.d/app.conf:
+              mode: "000400"
+              content: !Sub |
+                [app]
+                triggers=post.update
+                path=Resources.Instance.Metadata.AWS::CloudFormation::Init
+                action=/opt/aws/bin/cfn-init -v --stack ${AWS::StackName} --resource Instance --configsets deploy --region ${AWS::Region}
+                runas=root
+          services:
+            systemd:
+              cfn-hup:
+                enabled: true
+                ensureRunning: true
+                files: [/etc/cfn/cfn-hup.conf, /etc/cfn/hooks.d/app.conf]
+        app:
+          files:
+            /opt/consort/compose.yaml:
+              mode: "000644"
+              content: !Sub |
+                services:
+                  db:
+                    image: postgres:16-alpine
+                    environment:
+                      POSTGRES_USER: consort
+                      POSTGRES_PASSWORD: ${!POSTGRES_PASSWORD}
+                      POSTGRES_DB: consort
+                    volumes:
+                      - /data/postgres:/var/lib/postgresql/data
+                    healthcheck:
+                      test: ["CMD-SHELL", "pg_isready -U consort -d consort"]
+                      interval: 5s
+                      timeout: 3s
+                      retries: 20
+                    restart: unless-stopped
+                    logging: &logging
+                      driver: awslogs
+                      options:
+                        awslogs-region: ${AWS::Region}
+                        awslogs-group: ${LogGroup}
+                        tag: "{{.Name}}"
+
+                  app:
+                    image: ${ImageRepository}:${!IMAGE_TAG}
+                    environment:
+                      DATABASE_URL: postgresql://consort:${!POSTGRES_PASSWORD}@db:5432/consort
+                      SEED: "${Seed}"
+                      APP_VERSION: "${!IMAGE_TAG}"
+                      # Trust X-Forwarded-* from Caddy (the app port isn't published).
+                      FORWARDED_ALLOW_IPS: "*"
+                    depends_on:
+                      db:
+                        condition: service_healthy
+                    restart: unless-stopped
+                    logging: *logging
+
+                  caddy:
+                    image: caddy:2-alpine
+                    ports:
+                      - "80:80"
+                      - "443:443"
+                      - "443:443/udp"
+                    volumes:
+                      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+                      - /data/caddy:/data
+                    depends_on: [app]
+                    restart: unless-stopped
+                    logging: *logging
+            /opt/consort/Caddyfile:
+              mode: "000644"
+              content: !Sub
+                - |
+                  ${GlobalOptions}
+                  ${Host} {
+                  	encode zstd gzip
+                  	# reverse_proxy passes WebSocket upgrades through, so wss:// works too.
+                  	reverse_proxy app:8000
+                  }
+                - Host: !If
+                    - HasDomain
+                    - !Ref DomainName
+                    - !Join ["", [!Join ["-", !Split [".", !Ref ElasticIp]], ".sslip.io"]]
+                  GlobalOptions: !If [HasAcmeEmail, !Sub "{\n\temail ${AcmeEmail}\n}\n", ""]
+            /opt/consort/image_tag:
+              mode: "000644"
+              content: !Ref ImageTag
+            /opt/consort/up.sh:
+              mode: "000755"
+              content: !Sub |
+                #!/bin/bash
+                # Write .env (password from Secrets Manager), pull and (re)start the stack.
+                set -euo pipefail
+                cd /opt/consort
+                umask 077
+                {
+                  echo "IMAGE_TAG=$(cat image_tag)"
+                  echo "POSTGRES_PASSWORD=$(aws secretsmanager get-secret-value --region ${AWS::Region} \
+                    --secret-id ${DbSecret} --query SecretString --output text)"
+                } > .env
+                aws ecr get-login-password --region ${AWS::Region} \
+                  | docker login --username AWS --password-stdin "${ImageRepository}" >/dev/null
+                docker compose pull --quiet
+                docker compose up -d --remove-orphans --wait --wait-timeout 300
+                docker image prune -f >/dev/null
+          commands:
+            up:
+              command: /opt/consort/up.sh
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      NetworkInterfaces:
+        - NetworkInterfaceId: !Ref NetworkInterface
+          DeviceIndex: "0"
+      Volumes:
+        - Device: /dev/sdf
+          VolumeId: !Ref DataVolume
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 20, VolumeType: gp3, Encrypted: true }
+      MetadataOptions:
+        HttpTokens: required
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
+      # Only first-boot setup here: it must not mention ImageTag, or each deploy
+      # would stop and start the instance. Deploys go through cfn-hup instead.
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          trap '/opt/aws/bin/cfn-signal -e 1 --stack ${AWS::StackName} --resource Instance --region ${AWS::Region} || true' ERR
+
+          dnf install -y docker aws-cfn-bootstrap
+          mkdir -p /usr/local/lib/docker/cli-plugins
+          curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
+            https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-x86_64
+          chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+          systemctl enable --now docker
+
+          # Data volume: wait for it, format on first use only, mount at /data.
+          for _ in $(seq 60); do [ -e /dev/sdf ] && break; sleep 5; done
+          blkid /dev/sdf || mkfs.xfs -L consort-data /dev/sdf
+          mkdir -p /data
+          grep -q consort-data /etc/fstab || echo 'LABEL=consort-data /data xfs defaults,nofail 0 2' >> /etc/fstab
+          mount -a
+          mkdir -p /data/postgres /data/caddy
+
+          /opt/aws/bin/cfn-init -v --stack ${AWS::StackName} --resource Instance --configsets setup --region ${AWS::Region}
+          /opt/aws/bin/cfn-signal -e 0 --stack ${AWS::StackName} --resource Instance --region ${AWS::Region}
+
+Outputs:
+  Url:
+    Value: !Sub
+      - https://${Host}
+      - Host: !If
+          - HasDomain
+          - !Ref DomainName
+          - !Join ["", [!Join ["-", !Split [".", !Ref ElasticIp]], ".sslip.io"]]
+  ElasticIp:
+    Value: !Ref ElasticIp
+  InstanceId:
+    Value: !Ref Instance
+  LogGroup:
+    Value: !Ref LogGroup

@@ -85,7 +85,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health", tags=["meta"], include_in_schema=False)
     def health() -> dict[str, str]:
-        return {"status": "ok"}
+        # APP_VERSION is the deployed image tag (set by infra/ec2/stack.yaml), so a deploy can
+        # confirm the new version is the one answering.
+        return {"status": "ok", "version": os.environ.get("APP_VERSION", "dev")}
 
     app.include_router(routers.auth.router)
     app.include_router(routers.checklists.router)

@@ -228,3 +228,10 @@ __marimo__/
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Terraform
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.*
+infra/terraform.tfvars
+infra/*.tfplan
