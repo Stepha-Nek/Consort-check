@@ -58,7 +58,8 @@ Resources:
               - Effect: Allow
                 Action: [ec2:*, ecr:*, logs:*, secretsmanager:*, ssm:GetParameters, ssm:GetParameter]
                 Resource: "*"
-              # Only the instance role/profile the app stack creates (named <stack>-...).
+              # Only the instance role/profile the app stack creates. Not <stack>-* : that would
+              # also match this role and the deploy role, letting a template widen its own rights.
               - Effect: Allow
                 Action:
                   - iam:CreateRole
@@ -81,8 +82,8 @@ Resources:
                   - iam:AddRoleToInstanceProfile
                   - iam:RemoveRoleFromInstanceProfile
                 Resource:
-                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${StackName}-*
-                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/${StackName}-*
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${StackName}-InstanceRole-*
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/${StackName}-InstanceProfile-*
 
   GitHubDeployRole:
     Type: AWS::IAM::Role
